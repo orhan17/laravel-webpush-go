@@ -76,11 +76,17 @@ func TestAuthorizationIsAVerifiableVAPIDToken(t *testing.T) {
 	}
 
 	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	if len(signature) != 64 {
+		t.Fatalf("the signature has %d bytes, want 64", len(signature))
+	}
 	point, _ := base64.RawURLEncoding.DecodeString(public)
-	x, y := elliptic.Unmarshal(elliptic.P256(), point)
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		t.Fatal(err)
+	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
-	if len(signature) != 64 || !ecdsa.Verify(&ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, digest[:], r, s) {
+	if !ecdsa.Verify(publicKey, digest[:], r, s) {
 		t.Error("the signature doesn't verify with the public key")
 	}
 }
