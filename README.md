@@ -183,6 +183,10 @@ The `push_subscriptions` table has the Laravel package's schema, and the migrati
 - **Encoding:** messages are always sent as `aes128gcm`, which every current browser supports. The legacy `aesgcm` encoding is not.
 - **Not ported yet:** Declarative Web Push messages, `NotificationSent` / `NotificationFailed` events, and `VAPID_PEM_FILE`.
 
+## Contributing
+
+Contributions are welcome, from bug reports to the features of the Laravel package that aren't ported yet. If you use the package and miss something, open an issue or send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the checks.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).
