@@ -82,11 +82,18 @@ var vapidPublic, vapidPrivate = func() (string, string) {
 func newApp(t testing.TB, configure ...func(cfg *webpush.Config)) *laraveltest.Client {
 	t.Helper()
 
-	return laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver},
-		Packages:   []laravel.Package{webpush.New(configure...)},
-		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_tables", Run: createTables}},
-	},
+	return newAppWith(t, laravel.Options{Packages: []laravel.Package{webpush.New(configure...)}})
+}
+
+// newAppWith builds an application from options, which list the package,
+// with the tables and VAPID keys.
+func newAppWith(t testing.TB, options laravel.Options) *laraveltest.Client {
+	t.Helper()
+
+	options.Drivers = []db.Driver{sqlite.Driver}
+	options.Migrations = []db.Migration{{Name: "0001_01_01_000000_create_tables", Run: createTables}}
+
+	return laraveltest.New(t, options,
 		laraveltest.Env(map[string]string{
 			"DATABASE_URL":      "sqlite::memory:",
 			"QUEUE_CONNECTION":  "sync",

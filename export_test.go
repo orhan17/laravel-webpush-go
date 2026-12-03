@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"net/http"
 )
 
 // Decrypt plays the browser: it decrypts an aes128gcm body with the
@@ -57,3 +58,9 @@ func Decrypt(body []byte, receiver *ecdh.PrivateKey, authSecret []byte) ([]byte,
 
 // WriteKeys exposes writeKeys to the tests.
 var WriteKeys = writeKeys
+
+// SendThrough makes the package send pushes with next, such as a test
+// server's client transport.
+func (w *WebPush) SendThrough(next http.RoundTripper) {
+	w.transport.next = next
+}

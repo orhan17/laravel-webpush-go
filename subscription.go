@@ -1,12 +1,15 @@
 package webpush
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"reflect"
+	"strings"
 	"time"
 
 	"go.laravel.com/db"
@@ -58,7 +61,9 @@ func Subscribe[U any](ctx context.Context, owner *U, subscription Subscription) 
 	if err != nil {
 		return PushSubscription{}, err
 	}
-	if err := from(ctx).checkEndpoint(subscription.Endpoint); err != nil {
+	w := from(ctx)
+	endpoint, err := w.checkEndpoint(subscription.Endpoint)
+	if err != nil {
 		return PushSubscription{}, err
 	}
 	if _, err := decodeKeys(subscription.Keys.P256DH, subscription.Keys.Auth); err != nil {
@@ -70,15 +75,29 @@ func Subscribe[U any](ctx context.Context, owner *U, subscription Subscription) 
 		encoding = "aes128gcm"
 	}
 
-	existing, err := model.Query[PushSubscription]().WhereEq("endpoint", subscription.Endpoint).First(ctx)
+	stored, err := w.subscribe(ctx, w.stored(route), endpoint, subscription.Keys, encoding)
+	// The page and its service worker may subscribe at the same time, and
+	// the other request stored the endpoint first. Now it is there to
+	// update.
+	if db.IsUniqueViolation(err) {
+		stored, err = w.subscribe(ctx, w.stored(route), endpoint, subscription.Keys, encoding)
+	}
+
+	return stored, err
+}
+
+// subscribe stores endpoint for route, or updates or moves the row that
+// already has it.
+func (w *WebPush) subscribe(ctx context.Context, route Route, endpoint string, keys SubscriptionKeys, encoding string) (PushSubscription, error) {
+	existing, err := model.Query[PushSubscription]().WhereEq("endpoint", endpoint).First(ctx)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return PushSubscription{}, err
 	case existing.SubscribableType == route.Type && existing.SubscribableID == route.ID:
 		err := model.Update(ctx, &existing, db.Values{
-			"public_key":       subscription.Keys.P256DH,
-			"auth_token":       subscription.Keys.Auth,
+			"public_key":       keys.P256DH,
+			"auth_token":       keys.Auth,
 			"content_encoding": encoding,
 		})
 
@@ -92,9 +111,9 @@ func Subscribe[U any](ctx context.Context, owner *U, subscription Subscription) 
 	created := PushSubscription{
 		SubscribableType: route.Type,
 		SubscribableID:   route.ID,
-		Endpoint:         subscription.Endpoint,
-		PublicKey:        &subscription.Keys.P256DH,
-		AuthToken:        &subscription.Keys.Auth,
+		Endpoint:         endpoint,
+		PublicKey:        &keys.P256DH,
+		AuthToken:        &keys.Auth,
 		ContentEncoding:  &encoding,
 	}
 	err = model.Create(ctx, &created)
@@ -109,8 +128,11 @@ func Unsubscribe[U any](ctx context.Context, owner *U, endpoint string) error {
 	if err != nil {
 		return err
 	}
+	if u, err := canonical(endpoint); err == nil {
+		endpoint = u.String()
+	}
 
-	_, err = route.query().WhereEq("endpoint", endpoint).Delete(ctx)
+	_, err = from(ctx).stored(route).query().WhereEq("endpoint", endpoint).Delete(ctx)
 
 	return err
 }
@@ -122,26 +144,53 @@ func Subscriptions[U any](ctx context.Context, owner *U) ([]PushSubscription, er
 		return nil, err
 	}
 
-	return route.query().OrderByDesc("id").Get(ctx)
+	return from(ctx).stored(route).query().OrderByDesc("id").Get(ctx)
 }
 
-// checkEndpoint accepts an HTTPS URL that fits the endpoint column and that
-// the application's AllowEndpoint, if any, accepts.
-func (w *WebPush) checkEndpoint(endpoint string) error {
-	if len(endpoint) > maxEndpointLength {
-		return fmt.Errorf("webpush: the endpoint is %d characters, but it holds at most %d", len(endpoint), maxEndpointLength)
-	}
+// stored returns route with the type that the subscribable_type column holds
+// for it.
+func (w *WebPush) stored(route Route) Route {
+	route.Type = cmp.Or(w.cfg.SubscribableTypes[route.Type], route.Type)
 
+	return route
+}
+
+// canonical parses an endpoint and lowercases its host, so the same endpoint
+// is stored once however a client spelled it.
+func canonical(endpoint string) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("webpush: the endpoint must be an https URL")
+	if err != nil {
+		return nil, err
+	}
+	u.Host = strings.ToLower(u.Host)
+	u.Fragment, u.RawFragment = "", ""
+
+	return u, nil
+}
+
+// checkEndpoint returns the canonical form of an HTTPS endpoint that fits the
+// endpoint column and that the application's AllowEndpoint accepts. An
+// address or localhost is never a push service, and accepting one would let
+// a client make the application send requests into its own network.
+func (w *WebPush) checkEndpoint(endpoint string) (string, error) {
+	u, err := canonical(endpoint)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return "", errors.New("webpush: the endpoint must be an https URL")
 	}
 
-	if w.cfg.AllowEndpoint != nil && !w.cfg.AllowEndpoint(u) {
-		return fmt.Errorf("webpush: the endpoint's host %s is not an allowed push service", u.Hostname())
+	host := u.Hostname()
+	if _, err := netip.ParseAddr(host); err == nil || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return "", fmt.Errorf("webpush: the endpoint's host %s is not a push service", host)
+	}
+	if !w.cfg.AllowEndpoint(u) {
+		return "", fmt.Errorf("webpush: the endpoint's host %s is not an allowed push service", host)
 	}
 
-	return nil
+	if s := u.String(); len(s) > maxEndpointLength {
+		return "", fmt.Errorf("webpush: the endpoint is %d characters, but it holds at most %d", len(s), maxEndpointLength)
+	}
+
+	return u.String(), nil
 }
 
 // Route names the owner whose subscriptions a message goes to. Notifiables

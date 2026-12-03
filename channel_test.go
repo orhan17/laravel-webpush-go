@@ -28,9 +28,17 @@ func TestANotificationIsPushedEncryptedToEveryBrowser(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("%d pushes were sent, want 2", len(sent))
 	}
+	// The HTTP client, which logs and traces the URL it sends to, sees each
+	// push service's origin, but never the secret endpoint.
+	for _, req := range sent {
+		if strings.Contains(req.URL, "laptop") || strings.Contains(req.URL, "phone") {
+			t.Fatalf("the HTTP client saw the endpoint %s", req.URL)
+		}
+	}
 	for _, b := range []browser{laptop, phone} {
+		origin, _, _ := strings.Cut(strings.TrimPrefix(b.subscription.Endpoint, "https://"), "/")
 		pushes.AssertSent(func(req *httpclienttest.Request) bool {
-			if req.Method != "POST" || req.URL != b.subscription.Endpoint {
+			if req.Method != "POST" || req.URL != "https://"+origin+"/webpush-endpoint" {
 				return false
 			}
 			payload, err := webpush.Decrypt(req.Body, b.key, b.auth)

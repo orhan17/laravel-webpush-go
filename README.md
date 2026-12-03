@@ -76,13 +76,17 @@ A user has one subscription for each browser and device. If another user subscri
 
 ### Which push services to accept
 
-`Subscribe` accepts any `https` endpoint, and your application later sends requests to it. To keep a client from pointing those requests at another host, accept only the push services of current browsers:
+Your application sends a request to every endpoint it stores, so `Subscribe` accepts only the push services of current browsers (`webpush.KnownPushServices`: Chrome, Edge, Firefox, Safari and the browsers built on them). It never accepts an IP address or `localhost`, and pushes don't follow redirects. To accept other push services, pass your own check or `webpush.AnyHost`:
 
 ```go
 webpush.New(func(cfg *webpush.Config) {
-	cfg.AllowEndpoint = webpush.KnownPushServices
+	cfg.AllowEndpoint = webpush.AnyHost
 })
 ```
+
+With `AnyHost`, a client can still pick a host name that resolves into your network, so prefer a list of the services you need.
+
+`Subscribe` stores an endpoint in one form, with its host in lowercase, so the same browser isn't stored twice.
 
 ## Sending notifications
 
@@ -141,9 +145,9 @@ A message is checked when the notification is built: a payload over `webpush.Max
 
 ### Failures
 
-- When a push service answers `404` or `410`, the browser dropped the subscription, and the package deletes it.
+- When a push service answers `404` or `410`, the browser dropped the subscription, and the package deletes it. That works with an application HTTP client that ensures success too.
 - When other pushes fail, the send returns a `*webpush.SendError` listing them. A queued notification retries, unless every failure is permanent (like a `403` for a VAPID key the push service rejects). A retry pushes again to the user's other browsers, so they may get the message twice.
-- Errors name the push service's host, not the endpoint: an endpoint is a secret that lets anyone push to that browser.
+- An endpoint is a secret that lets anyone push to that browser, so it stays out of logs, traces and errors: the HTTP client sends to the push service's origin with a placeholder path, and the package puts the endpoint in only on the way out. Errors name the push service's host.
 
 ## Testing
 
@@ -175,11 +179,23 @@ To test the push requests themselves, fake them with `httpclienttest.New(client)
 
 ## Compatible with the Laravel package
 
-The `push_subscriptions` table has the Laravel package's schema, and the migration leaves an existing table alone. A Go application that shares its database with a PHP application sends to the subscriptions the PHP application stored, and the other way round. Both use the same VAPID keys format.
+The `push_subscriptions` table has the Laravel package's schema, and the migration leaves an existing table alone. Both use the same VAPID keys format.
+
+A subscription also names its owner's model in `subscribable_type`. Laravel Go names a `User` model `user`, while a PHP application without a morph map stores its class, `App\Models\User`. To share the table with a PHP application, map one to the other:
+
+```go
+webpush.New(func(cfg *webpush.Config) {
+	cfg.SubscribableTypes = map[string]string{"user": `App\Models\User`}
+})
+```
+
+A `MorphName` method on the model, or `Relation::enforceMorphMap(['user' => User::class])` on the PHP side, works too. The Go application then sends to the subscriptions the PHP application stored, and the other way round.
 
 ## Differences from the Laravel package
 
 - **Owner keys:** subscriptions refer to models with an integer primary key. UUID and ULID keys are not supported yet.
+- **Failed pushes:** the Laravel package never fails a send: it fires `NotificationFailed` and moves on. Here a failed push fails the send, so a queued notification retries, and the retry pushes again to the browsers that already got the message. See [Failures](#failures).
+- **Push services:** only the services of current browsers are accepted by default, see [Which push services to accept](#which-push-services-to-accept). The Laravel package accepts any endpoint.
 - **Encoding:** messages are always sent as `aes128gcm`, which every current browser supports. The legacy `aesgcm` encoding is not.
 - **Not ported yet:** Declarative Web Push messages, `NotificationSent` / `NotificationFailed` events, and `VAPID_PEM_FILE`.
 

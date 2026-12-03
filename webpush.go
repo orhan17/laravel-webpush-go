@@ -29,11 +29,18 @@ type Config struct {
 	// Padding is the size, in bytes, that shorter payloads are padded to.
 	// It is DefaultPadding, or 0 when WEBPUSH_AUTOMATIC_PADDING is false.
 	Padding int
-	// AllowEndpoint, when set, decides which push services Subscribe
-	// accepts endpoints from. Without it, any https URL is accepted, so a
-	// client can make the application send requests to any HTTPS host.
-	// [KnownPushServices] accepts the services of current browsers.
+	// AllowEndpoint decides which push services Subscribe accepts
+	// endpoints from. It defaults to [KnownPushServices], the services of
+	// current browsers, because the application sends a request to every
+	// stored endpoint. [AnyHost] accepts other services too. Subscribe
+	// always rejects IP addresses and localhost.
 	AllowEndpoint func(endpoint *url.URL) bool
+	// SubscribableTypes maps a model's morph name, such as "user", to what
+	// the subscribable_type column holds for it. A database shared with a
+	// PHP application that has no morph map needs the PHP class here:
+	//
+	//	cfg.SubscribableTypes = map[string]string{"user": `App\Models\User`}
+	SubscribableTypes map[string]string
 }
 
 // WebPush is the package. Install it with laravel.Options.Packages.
@@ -41,12 +48,15 @@ type WebPush struct {
 	configure []func(cfg *Config)
 	cfg       Config
 	vapid     *vapid
+	// transport sends the pushes: it puts the secret endpoint into a copy
+	// of each request, so the URL the HTTP client logs leaves it out.
+	transport endpointTransport
 }
 
 // New returns the package. Each configure function changes the settings that
 // Register read from the environment.
 func New(configure ...func(cfg *Config)) *WebPush {
-	return &WebPush{configure: configure}
+	return &WebPush{configure: configure, transport: endpointTransport{next: defaultTransport()}}
 }
 
 // Register reads the configuration and registers the package's migration,
@@ -64,6 +74,9 @@ func (w *WebPush) Register(app *laravel.Registrar) error {
 	}
 	for _, configure := range w.configure {
 		configure(&cfg)
+	}
+	if cfg.AllowEndpoint == nil {
+		cfg.AllowEndpoint = KnownPushServices
 	}
 
 	if cfg.Padding < 0 || cfg.Padding > MaxPayload {

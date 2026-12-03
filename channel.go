@@ -33,7 +33,7 @@ func send(ctx context.Context, route Route, message Message) error {
 		return errNoKeys
 	}
 
-	subscriptions, err := route.query().Get(ctx)
+	subscriptions, err := w.stored(route).query().OrderBy("id").Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -48,8 +48,10 @@ func send(ctx context.Context, route Route, message Message) error {
 		gone, err := w.push(ctx, subscription, payload, message)
 		switch {
 		case gone:
+			// A failed delete must not keep the push from the other
+			// browsers. The next push deletes the subscription again.
 			if err := model.Delete(ctx, &subscription); err != nil {
-				return err
+				failed.Failures = append(failed.Failures, Failure{Host: host(subscription.Endpoint), Err: fmt.Errorf("deleting the subscription the push service reported as gone: %w", err)})
 			}
 		case err != nil:
 			failed.Failures = append(failed.Failures, Failure{Host: host(subscription.Endpoint), Err: redact(err, subscription.Endpoint)})
@@ -71,7 +73,10 @@ func (w *WebPush) push(ctx context.Context, subscription PushSubscription, paylo
 		return false, permanent(err)
 	}
 
-	request := httpclient.Headers(message.headers()).Header("Authorization", authorization)
+	request := httpclient.Transport(w.transport).
+		CheckRedirect(noRedirects).
+		Headers(message.headers()).
+		Header("Authorization", authorization)
 
 	// A subscription stored without keys can still be woken up, with an
 	// empty body, as in Laravel's package.
@@ -89,7 +94,14 @@ func (w *WebPush) push(ctx context.Context, subscription PushSubscription, paylo
 		request = request.Header("Content-Encoding", "aes128gcm").Body(body, "application/octet-stream")
 	}
 
-	res, err := request.Post(ctx, subscription.Endpoint)
+	ctx, target := withEndpoint(ctx, subscription.Endpoint)
+	res, err := request.Post(ctx, target)
+	// An application whose HTTP client ensures success gets the push
+	// service's answer as a StatusError. Read it the same way, so a gone
+	// subscription is still deleted.
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok && status.Response != nil {
+		res, err = status.Response, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -194,4 +206,13 @@ func KnownPushServices(endpoint *url.URL) bool {
 	}
 
 	return false
+}
+
+// AnyHost accepts the endpoints of any push service, for an application
+// whose users run browsers with services that [KnownPushServices] doesn't
+// list. Pass it as Config.AllowEndpoint. Subscribe still rejects IP
+// addresses and localhost, but a host name of the client's choice may lead
+// into the application's own network.
+func AnyHost(*url.URL) bool {
+	return true
 }
