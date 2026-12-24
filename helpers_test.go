@@ -59,7 +59,7 @@ type InvoicePaid struct {
 	ID int64
 }
 
-func (n InvoicePaid) Messages(*User) (notification.Messages, error) {
+func (n InvoicePaid) Messages(context.Context, *User) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{webpush.Message{
 		Title:   fmt.Sprintf("Invoice #%d is paid", n.ID),
 		Data:    map[string]string{"url": fmt.Sprintf("/invoices/%d", n.ID)},

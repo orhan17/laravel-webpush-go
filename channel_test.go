@@ -1,6 +1,7 @@
 package webpush_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -168,7 +169,7 @@ func TestPushingWithoutVAPIDKeysFails(t *testing.T) {
 
 type TooLong struct{}
 
-func (TooLong) Messages(*User) (notification.Messages, error) {
+func (TooLong) Messages(context.Context, *User) (notification.Messages, error) {
 	return notification.Messages{Channels: []any{webpush.Message{Body: strings.Repeat("a", webpush.MaxPayload)}}}, nil
 }
 
